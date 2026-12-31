@@ -43,7 +43,7 @@
     "minimatch": "11.0.31"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.6.7",
+    "@opencode/plugin": "2.7.0",
     "@types/bun": "1.4.4",
     "@types/node": "^22.10.0",
     "typescript": "5.8.3"

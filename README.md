@@ -10,14 +10,14 @@ able to make review decisions. Read [Security](SECURITY.md) before installing.
 | --- | --- |
 | Plannotator 0.29.56 `opencode-plan` | Packaged server handlers verified with disposable CLI plans, approval, rejection and feedback |
 | In-process OpenCode registry | Synthetic tests only |
-| OpenCode SDK 2.6.7, GUI contract 1.23 | Type checks and simulated panel interactions |
+| OpenCode SDK 2.7.0, GUI contract 1.23 | Type checks and simulated panel interactions |
 | OpenCode 2.7.0 host | RPC required authentication (HTTP 401). Live panel not verified |
 | Diff, annotation, archive and goal setup | Use the original Plannotator interface |
 
 ## Install from source
 
 Use Bun 1.4.4 and Node.js 24 with npm. The TypeScript entry points target
-`@opencode/plugin` 2.6.7 and experimental GUI contract 1.23. Your OpenCode
+`@opencode/plugin` 2.7.0 and experimental GUI contract 1.23. Your OpenCode
 build must support both server plugins and experimental GUI plugins.
 
 ```sh
