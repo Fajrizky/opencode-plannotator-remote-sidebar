@@ -1,0 +1,19 @@
+node_modules/
+dist/
+build/
+coverage/
+artifacts/
+*.tgz
+*.log
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+!.env.example
+.npmrc
+
+# Internal design notes and local review artifacts
+/PLAN*.md
+/UI-*SPEC.md
+/anti-slop/
+/security-fixture/

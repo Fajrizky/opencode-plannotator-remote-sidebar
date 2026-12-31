@@ -1,0 +1,37 @@
+{
+  "name": "opencode-plannotator-remote-sidebar",
+  "version": "0.3.0-beta.1",
+  "description": "Review active Plannotator sessions from the OpenCode sidebar via Server RPC.",
+  "author": "defzky",
+  "license": "MIT",
+  "packageManager": "bun@1.4.4",
+  "type": "module",
+  "main": "./server/index.ts",
+  "exports": {
+    ".": "./server/index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "server/index.ts",
+    "server/plannotator.ts",
+    "gui/plugin.toml",
+    "gui/init.ts",
+    "gui/endpoint.ts",
+    "gui/session-state.ts",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit --project gui/tsconfig.json && tsc --noEmit --project server/tsconfig.json",
+    "test": "bun test",
+    "verify:package": "node scripts/verify-package.mjs",
+    "build": "bun run typecheck && bun run test && bun run verify:package"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.7",
+    "@types/node": "^22.10.0",
+    "typescript": "5.8.3"
+  }
+}
