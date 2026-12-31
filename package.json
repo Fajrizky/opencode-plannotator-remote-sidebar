@@ -1,7 +1,14 @@
 {
   "name": "opencode-plannotator-remote-sidebar",
-  "version": "0.3.0-beta.1",
-  "description": "Review active Plannotator sessions from the OpenCode sidebar via Server RPC.",
+  "version": "0.3.0-beta.2",
+  "description": "Read, approve, or request changes to Plannotator plans in the OpenCode sidebar.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Fajrizky/opencode-plannotator-remote-sidebar.git"
+  },
+  "homepage": "https://github.com/Fajrizky/opencode-plannotator-remote-sidebar#readme",
+  "bugs": "https://github.com/Fajrizky/opencode-plannotator-remote-sidebar/issues",
+  "keywords": ["opencode", "plannotator", "plan-review", "sidebar"],
   "author": "defzky",
   "license": "MIT",
   "packageManager": "bun@1.4.4",
@@ -24,13 +31,20 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit --project gui/tsconfig.json && tsc --noEmit --project server/tsconfig.json",
+    "typecheck": "tsc --noEmit --project gui/tsconfig.json && tsc --noEmit --project server/tsconfig.json && tsc --noEmit --project tsconfig.json",
+    "smoke:package": "bash scripts/smoke-package.sh",
+    "test:plannotator": "bun scripts/check-plannotator.mjs",
     "test": "bun test",
     "verify:package": "node scripts/verify-package.mjs",
     "build": "bun run typecheck && bun run test && bun run verify:package"
   },
+  "overrides": {
+    "glob": "15.0.20",
+    "minimatch": "11.0.31"
+  },
   "devDependencies": {
     "@opencode/plugin": "2.6.7",
+    "@types/bun": "1.4.4",
     "@types/node": "^22.10.0",
     "typescript": "5.8.3"
   }

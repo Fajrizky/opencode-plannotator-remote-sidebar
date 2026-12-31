@@ -1,7 +1,7 @@
 import plugin from "@opencode/plugin"
 import * as ui from "@opencode/ui"
 import { safeStoredEndpoint, validateEndpoint } from "./endpoint"
-import { createSessionGuard, sameDocument, sameSession, type SessionDetail, type SessionSummary } from "./session-state"
+import { createSessionGuard, isPlan, sameDocument, sameSession, verifiedDetail, type SessionDetail, type SessionSummary } from "./session-state"
 
 const RPC_ID = "plannotator-remote-sidebar"
 
@@ -24,9 +24,9 @@ interface PanelState {
   submitting: boolean
   sessions: SessionSummary[]
   active: SessionDetail | null
-  selectedId: string
+  outcome: "approved" | "denied" | "unknown" | null
   statusText: string
-  statusKind: "neutral" | "success" | "danger"
+  statusKind: "neutral" | "danger"
   showExternal: boolean
 }
 
@@ -35,7 +35,7 @@ const INITIAL_STATE: PanelState = {
   submitting: false,
   sessions: [],
   active: null,
-  selectedId: "",
+  outcome: null,
   statusText: "",
   statusKind: "neutral",
   showExternal: false,
@@ -49,10 +49,9 @@ function readState(raw: unknown): PanelState {
     submitting: obj.submitting === true,
     sessions: Array.isArray(obj.sessions) ? obj.sessions : [],
     active: obj.active && typeof obj.active === "object" ? obj.active : null,
-    selectedId: typeof obj.selectedId === "string" ? obj.selectedId : "",
+    outcome: obj.outcome === "approved" || obj.outcome === "denied" || obj.outcome === "unknown" ? obj.outcome : null,
     statusText: typeof obj.statusText === "string" ? obj.statusText : "",
-    statusKind:
-      obj.statusKind === "danger" || obj.statusKind === "success" ? obj.statusKind : "neutral",
+    statusKind: obj.statusKind === "danger" ? "danger" : "neutral",
     showExternal: obj.showExternal === true,
   }
 }
@@ -66,6 +65,11 @@ function unwrapRpcOutput<T>(raw: unknown): T | null {
   return raw as T
 }
 
+const UNSUPPORTED = "Only compatible plans appear here. Open other reviews in the original Plannotator."
+const ENDED = "This plan changed or ended. Refresh to check again."
+const NO_PLANS = "No compatible plans found in this project. Open other reviews in the original Plannotator."
+const NOTES_BLOCKED = "Approval notes aren’t supported for this plan. Clear feedback to approve, or request changes."
+
 function rpcErrorText(status: number, error?: string): string {
   if (status === 404 || status === 501) {
     return "Plannotator RPC bridge is not active on this server. Restart OpenCode server to load the plugin."
@@ -73,8 +77,10 @@ function rpcErrorText(status: number, error?: string): string {
   if (status === 401 || status === 403) {
     return "Server RPC permission is required. Approve server-rpc for Plannotator Remote Sidebar in Settings."
   }
-  if (error && error.trim()) return error.trim()
-  return "Could not reach the OpenCode server RPC bridge."
+  if (status === 408 || status === 504 || /time.?out|timed out/i.test(error ?? "")) {
+    return "The server timed out. Refresh to try again."
+  }
+  return "Could not reach the OpenCode server RPC bridge. Refresh to try again."
 }
 
 export default plugin.defineWindow((ctx) => {
@@ -97,6 +103,7 @@ export default plugin.defineWindow((ctx) => {
 
   const guard = createSessionGuard(() => feedbackEditor.SetText(""))
   let disconnectedServer: string | null = null
+  let decidedId: string | null = null
   const context = () => {
     const key = servers.Current()
     const routed = sessionsService.Routed()
@@ -110,22 +117,26 @@ export default plugin.defineWindow((ctx) => {
     }
   }
   const currentRequest = (ticket: number) => guard.current(ticket, context()?.scope ?? null)
-  const reset = (statusText: string, statusKind: PanelState["statusKind"] = "neutral") => {
-    feedbackEditor.SetText("")
-    patchState({ ...INITIAL_STATE, showExternal: readState(stateStore.Get()).showExternal, statusText, statusKind })
+  const suspend = (statusText: string, sessions: SessionSummary[] = [], statusKind: PanelState["statusKind"] = "danger") => {
+    guard.begin()
+    const held = guard.owner() && feedbackEditor.Text()
+    patchState({
+      loading: false, submitting: false, active: null, sessions, statusKind,
+      statusText: held ? `${statusText} Draft kept in memory for this plan only. Selecting another plan clears it.` : statusText,
+    })
   }
 
   const loadSession = async (requested?: SessionSummary) => {
     const source = context()
     const current = readState(stateStore.Get())
     if (!source || !guard.current(guard.revision(), source.scope) || current.loading || current.submitting) return
+    const owner = guard.owner()
+    if (requested && owner && !sameSession(requested, owner)) guard.select(null)
     const ticket = guard.begin()
-    const switching = requested && (!current.active || !sameSession(requested, current.active))
-    if (switching) feedbackEditor.SetText("")
     patchState({
       loading: true,
-      active: switching ? null : current.active,
-      selectedId: requested?.reviewId ?? current.selectedId,
+      active: null,
+      outcome: requested && !guard.owner() ? null : current.outcome,
       statusText: "",
       statusKind: "neutral",
     })
@@ -136,19 +147,24 @@ export default plugin.defineWindow((ctx) => {
         const listRes = await server.RpcAsync<ListSessionsResponse>(RPC_ID, "listSessions", {}, source.options)
         if (!currentRequest(ticket)) return
         if (!listRes.ok) {
-          reset(rpcErrorText(listRes.status, listRes.error), "danger")
-          return
+          return suspend(rpcErrorText(listRes.status, listRes.error))
         }
         const listBody = unwrapRpcOutput<ListSessionsResponse>(listRes.json)
-        sessions = Array.isArray(listBody?.sessions) ? listBody.sessions : []
+        if (!Array.isArray(listBody?.sessions)) return suspend(UNSUPPORTED)
+        // The registry can still list a plan immediately after acknowledgement.
+        sessions = listBody.sessions.filter(isPlan).filter(item => item.reviewId !== decidedId)
       }
 
       if (sessions.length === 0) {
-        reset("No active Plannotator session found on this server.")
-        return
+        return suspend(NO_PLANS, [], "neutral")
       }
 
-      const target = requested ?? sessions.find((s) => current.active && sameSession(s, current.active)) ?? sessions[0]
+      const matching = owner && sessions.find((s) => sameSession(s, owner))
+      if (!requested && current.outcome && !matching) {
+        return suspend("Select a plan to continue.", sessions, "neutral")
+      }
+      if (!requested && owner && !matching && feedbackEditor.Text()) return suspend(ENDED, sessions)
+      const target = requested ?? matching ?? sessions[0]
       const targetId = target.reviewId
 
       const detailRes = await server.RpcAsync<GetSessionResponse>(RPC_ID, "getSession", {
@@ -157,41 +173,34 @@ export default plugin.defineWindow((ctx) => {
       if (!currentRequest(ticket)) return
 
       if (!detailRes.ok) {
-        feedbackEditor.SetText("")
-        patchState({
-          loading: false,
-          sessions,
-          active: null,
-          selectedId: "",
-          statusText: rpcErrorText(detailRes.status, detailRes.error),
-          statusKind: "danger",
-        })
-        return
+        return suspend(rpcErrorText(detailRes.status, detailRes.error))
       }
 
       const detailBody = unwrapRpcOutput<GetSessionResponse>(detailRes.json)
-      const active = detailBody?.session && sameSession(target, detailBody.session) ? detailBody.session : null
-      guard.select(current.active, active)
+      const active = verifiedDetail(target, detailBody?.session)
+      if (!active) return suspend(detailBody?.session === null ? ENDED : UNSUPPORTED, sessions)
+      guard.select(active)
       patchState({
         loading: false,
         sessions,
         active,
-        selectedId: active ? active.reviewId : "",
-        statusText: active ? "" : "Selected Plannotator session ended. Click Refresh to check again.",
+        outcome: sameDocument(owner, active) ? current.outcome : null,
+        statusText: "",
         statusKind: "neutral",
       })
-    } catch {
-      if (currentRequest(ticket)) reset("Failed to load Plannotator session over Server RPC.", "danger")
+    } catch (error) {
+      if (currentRequest(ticket)) suspend(rpcErrorText(0, String(error)))
     }
   }
 
-  const submitDecision = async (action: "approve" | "deny" | "feedback" | "done", rendered: number) => {
+  const submitDecision = async (action: "approve" | "deny", rendered: number) => {
     const source = context()
     const state = readState(stateStore.Get())
     const active = state.active
     if (!source || !guard.current(rendered, source.scope) || !active ||
-        state.selectedId !== active.reviewId || state.loading || state.submitting) return
+        !sameDocument(guard.owner(), active) || state.loading || state.submitting) return
     const feedback = feedbackEditor.Text().trim()
+    if (action === "approve" && feedback && !active.approvalNotesSupported) return
     if (action === "deny" && !feedback) {
       patchState({
         statusText: "Add feedback before requesting changes.",
@@ -201,16 +210,22 @@ export default plugin.defineWindow((ctx) => {
     }
 
     const ticket = guard.begin()
-    patchState({ submitting: true, statusText: "", statusKind: "neutral" })
+    patchState({ submitting: true, outcome: null, statusText: "", statusKind: "neutral" })
+    let sent = false
+    const unknownOutcome = () => {
+      patchState({ outcome: "unknown" })
+      suspend("Refresh to check the plan.")
+    }
     try {
       const check = await server.RpcAsync<GetSessionResponse>(RPC_ID, "getSession", {
         reviewId: active.reviewId,
       }, source.options)
       if (!currentRequest(ticket)) return
-      if (!check.ok || !sameDocument(active, unwrapRpcOutput<GetSessionResponse>(check.json)?.session ?? null)) {
-        reset(check.ok ? "This review changed or ended. Refresh before submitting." : rpcErrorText(check.status, check.error), "danger")
-        return
-      }
+      if (!check.ok) return suspend(rpcErrorText(check.status, check.error))
+      const confirmed = verifiedDetail(active, unwrapRpcOutput<GetSessionResponse>(check.json)?.session)
+      if (!confirmed || !sameDocument(active, confirmed)) return suspend(ENDED)
+      if (action === "approve" && feedback && !confirmed.approvalNotesSupported) return suspend(NOTES_BLOCKED)
+      sent = true
       const res = await server.RpcAsync<DecisionResponse>(RPC_ID, "submitDecision", {
         port: active.port,
         reviewId: active.reviewId,
@@ -219,30 +234,39 @@ export default plugin.defineWindow((ctx) => {
       }, source.options)
       if (!currentRequest(ticket)) return
       if (!res.ok) {
-        reset(rpcErrorText(res.status, res.error), "danger")
-        return
+        if (res.status === 401 || res.status === 403) return suspend(rpcErrorText(res.status))
+        return unknownOutcome()
       }
       const body = unwrapRpcOutput<DecisionResponse>(res.json)
-      if (!body?.ok) {
-        reset(body?.message || "Plannotator rejected the decision.", "danger")
-        return
+      if (body?.ok === false) {
+        if (body.status === 401 || body.status === 403) return suspend(rpcErrorText(body.status))
+        if (body.status === 404) return suspend(ENDED)
+        if (body.status === 409) return suspend("The plan changed or a decision was already sent. Check Plannotator before trying again.")
+        if (body.status && body.status >= 400 && body.status < 500 && body.status !== 408) {
+          return suspend("Plannotator rejected this decision. Refresh to review the plan.")
+        }
       }
-      feedbackEditor.SetText("")
+      if (body?.ok !== true || body.status !== 200) return unknownOutcome()
+      decidedId = active.reviewId
+      guard.select(null)
       patchState({
         submitting: false,
-        statusText: body.message || "Submitted to Plannotator.",
-        statusKind: "success",
+        active: null,
+        outcome: action === "approve" ? "approved" : "denied",
       })
       void loadSession()
-    } catch {
-      if (currentRequest(ticket)) reset("Failed to submit decision to Plannotator.", "danger")
+    } catch (error) {
+      if (!currentRequest(ticket)) return
+      if (sent) return unknownOutcome()
+      suspend(rpcErrorText(0, String(error)))
     }
   }
 
   const syncContext = () => {
     const source = context()
     if (!guard.sync(source?.scope ?? null)) return
-    reset(source ? "" : "Connect to an OpenCode server to review sessions.")
+    decidedId = null
+    patchState({ ...INITIAL_STATE, showExternal: readState(stateStore.Get()).showExternal })
     if (source) void loadSession()
   }
   server.Connected.Connect((connected) => {
@@ -252,7 +276,7 @@ export default plugin.defineWindow((ctx) => {
   servers.Changed.Connect(syncContext)
   sessionsService.RoutedChanged.Connect(syncContext)
   ctx.GetService("Tabs").Changed.Connect(syncContext)
-  reset("Connect to an OpenCode server to review sessions.")
+  patchState(INITIAL_STATE)
   syncContext()
 
   ctx.AddPanel({
@@ -278,12 +302,7 @@ export default plugin.defineWindow((ctx) => {
         system.OpenExternal(checked.url)
       }
 
-      const statusColor =
-        state.statusKind === "danger"
-          ? "status-danger"
-          : state.statusKind === "success"
-            ? "status-success"
-            : "text-weak"
+      const statusColor = state.statusKind === "danger" ? "status-danger" : "text-weak"
 
       const key = `${stateStore.Version()}:${feedbackEditor.Version()}:${urlEditor.Version()}:${endpoint.Version()}:${ready}:${rendered}`
 
@@ -294,7 +313,7 @@ export default plugin.defineWindow((ctx) => {
           ui.row({ gap: 8, align: "center", minW: 0 }, [
             ui.col({ gap: 2, grow: 1, minW: 0 }, [
               ui.text("Plannotator", { size: 17, weight: "bold", color: "text-strong" }),
-              ui.text("Instant review · via OpenCode server", { size: 11, color: "text-weak" }),
+              ui.text("Plan review · via OpenCode server", { size: 11, color: "text-weak" }),
             ]),
             ui.button({
               text: state.loading ? "Loading…" : "Refresh",
@@ -309,6 +328,15 @@ export default plugin.defineWindow((ctx) => {
           ]),
         )
 
+        if (state.outcome) {
+          const unknown = state.outcome === "unknown"
+          sections.push(ui.text(
+            unknown ? "Decision outcome unknown. Check the original Plannotator before sending again."
+              : state.outcome === "approved" ? "Plan approved." : "Changes requested.",
+            { size: 12, color: unknown ? "status-danger" : "status-success", wrap: true },
+          ))
+        }
+
         if (state.statusText) {
           sections.push(
             ui.col({ pad: 10, fill: "surface-1", border: "border-weak", radius: 8 }, [
@@ -317,7 +345,7 @@ export default plugin.defineWindow((ctx) => {
           )
         }
 
-        if (state.sessions.length > 1) {
+        if (state.sessions.length > 1 || (!state.active && state.sessions.length > 0 && !state.loading)) {
           sections.push(
             ui.col({ gap: 6, minW: 0 }, [
               ui.text(`Active sessions (${state.sessions.length})`, {
@@ -343,13 +371,13 @@ export default plugin.defineWindow((ctx) => {
 
         if (state.active) {
           const active = state.active
-          const isPlan = active.mode === "plan"
+          const notesBlocked = !active.approvalNotesSupported && !!feedbackValue
 
           sections.push(
             ui.col({ gap: 4, pad: 10, fill: "surface-1", border: "border-weak", radius: 8 }, [
               ui.text(active.label, { size: 13, weight: "semibold", color: "text-strong", wrap: true }),
               ui.text(
-                [active.project, active.mode, active.reviewId].filter(Boolean).join(" · "),
+                [active.project, active.mode].filter(Boolean).join(" · "),
                 { size: 11, color: "text-weak", wrap: true },
               ),
             ]),
@@ -381,51 +409,34 @@ export default plugin.defineWindow((ctx) => {
                 editor: feedbackEditor,
                 readOnly: state.submitting || state.loading,
                 label: "Review feedback",
-                placeholder: isPlan
+                placeholder: active.approvalNotesSupported
                   ? "Optional approval note, or required changes..."
-                  : "Add feedback for Plannotator...",
+                  : "Describe the changes you want...",
                 size: "normal",
                 dir: "ltr",
               }),
-              isPlan
-                ? ui.row({ gap: 8 }, [
-                    ui.button({
-                      text: state.submitting ? "Sending…" : "Approve",
-                      variant: "primary",
-                      disabled: state.submitting || state.loading,
-                      loading: state.submitting,
-                      onPress: () => {
-                        void submitDecision("approve", rendered)
-                      },
-                    }),
-                    ui.button({
-                      text: "Request changes",
-                      variant: "outline",
-                      disabled: state.submitting || state.loading || !feedbackValue,
-                      onPress: () => {
-                        void submitDecision("deny", rendered)
-                      },
-                    }),
-                  ])
-                : ui.row({ gap: 8 }, [
-                    ui.button({
-                      text: state.submitting ? "Sending…" : "Send feedback",
-                      variant: "primary",
-                      disabled: state.submitting || state.loading,
-                      loading: state.submitting,
-                      onPress: () => {
-                        void submitDecision("feedback", rendered)
-                      },
-                    }),
-                    ui.button({
-                      text: "Done",
-                      variant: "outline",
-                      disabled: state.submitting || state.loading,
-                      onPress: () => {
-                        void submitDecision("done", rendered)
-                      },
-                    }),
-                  ]),
+              ...(notesBlocked ? [ui.text(NOTES_BLOCKED, {
+                size: 11, color: "text-weak", wrap: true,
+              })] : []),
+              ui.row({ gap: 8 }, [
+                ui.button({
+                  text: state.submitting ? "Sending…" : "Approve",
+                  variant: "primary",
+                  disabled: state.submitting || state.loading || notesBlocked,
+                  loading: state.submitting,
+                  onPress: () => {
+                    void submitDecision("approve", rendered)
+                  },
+                }),
+                ui.button({
+                  text: "Request changes",
+                  variant: "outline",
+                  disabled: state.submitting || state.loading || !feedbackValue,
+                  onPress: () => {
+                    void submitDecision("deny", rendered)
+                  },
+                }),
+              ]),
             ]),
           )
         } else if (!state.loading && !state.statusText) {
@@ -433,7 +444,7 @@ export default plugin.defineWindow((ctx) => {
             ui.col({ gap: 6, pad: 12, fill: "surface-1", border: "border-weak", radius: 8 }, [
               ui.text("Waiting for Plannotator", { size: 13, weight: "semibold", color: "text-strong" }),
               ui.text(
-                "Start a Plannotator plan or annotation in your session, then click Refresh. No extra tunnel or URL copy is needed.",
+                "Start a plan in Plannotator, then click Refresh.",
                 { size: 11, color: "text-weak", wrap: true },
               ),
             ]),

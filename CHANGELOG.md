@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0-beta.2 (unreleased)
+
+- Discover stock Plannotator plans without requiring a host-assigned review ID.
+- Recheck the selected plan and listener before approval or rejection.
+- Keep drafts through transient RPC failures and distinguish uncertain outcomes.
+- Limit discovery to six simultaneous probes per scan and bound response sizes.
+- Typecheck tests, exercise the packed plugin and audit development dependencies.
+
+**Compatibility change:** the sidebar only submits decisions for verified
+plans. Open diff reviews, annotations and archives in Plannotator itself.
+
 ## 0.3.0-beta.1 (unreleased)
 
 - Check the server entry against the OpenCode SDK and validate RPC inputs.

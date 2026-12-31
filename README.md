@@ -1,11 +1,18 @@
 # Plannotator Remote Sidebar
 
-Read a Plannotator plan or diff in an OpenCode session panel and send a
-decision back to the review running on the server. The panel uses Server RPC.
-It does not need a public Plannotator URL or an iframe.
+Read a Plannotator plan, approve it, or request changes from the OpenCode
+session panel. The panel uses Server RPC, not a public URL or an iframe.
 
-**Beta for single-owner servers.** Anyone who can operate the panel may be
+**Unreleased candidate for single-owner servers.** Anyone who can operate the panel may be
 able to make review decisions. Read [Security](SECURITY.md) before installing.
+
+| Component | Evidence for 0.3.0-beta.2 |
+| --- | --- |
+| Plannotator 0.29.56 `opencode-plan` | Packaged server handlers verified with disposable CLI plans, approval, rejection and feedback |
+| In-process OpenCode registry | Synthetic tests only |
+| OpenCode SDK 2.6.7, GUI contract 1.23 | Type checks and simulated panel interactions |
+| OpenCode 2.7.0 host | RPC required authentication (HTTP 401). Live panel not verified |
+| Diff, annotation, archive and goal setup | Use the original Plannotator interface |
 
 ## Install from source
 
@@ -14,34 +21,51 @@ Use Bun 1.4.4 and Node.js 24 with npm. The TypeScript entry points target
 build must support both server plugins and experimental GUI plugins.
 
 ```sh
-bun install --frozen-lockfile
+bun install --frozen-lockfile --ignore-scripts
 bun run build
-npm pack --ignore-scripts
+bun run smoke:package
+plugin_dir="$(mktemp -d)"
+archive="$(npm pack --ignore-scripts --silent)"
+tar -xzf "$archive" -C "$plugin_dir"
+printf 'Plugin directory: %s/package\n' "$plugin_dir"
 ```
 
-1. Unpack the tarball into a dedicated plugin directory. Register the
-   package root (`server/index.ts`) with the OpenCode server plugin loader.
-   The host must support TypeScript entries. Do not run the entry as a CLI.
-2. Register `./gui-experimental` (`gui/plugin.toml`) with the GUI plugin
-   loader. Keep the adjacent TypeScript files in place. Reload both hosts.
-   The exact registration steps depend on your OpenCode build.
-3. Grant `server-rpc` to **Plannotator Remote Sidebar** in the GUI settings.
+For a disposable workspace, merge the following into its `opencode.jsonc`.
+Replace the example with the printed directory. Keep existing plugin entries.
+For a persistent installation, first move the unpacked package out of temporary
+storage. This example follows the [OpenCode 2.7.0 loader documentation](https://github.com/anomalyco/opencode/blob/v2.7.0/services/site/src/docs/content/plugins.mdx);
+it has not passed a live GUI test.
+
+```json
+{
+  "plugins": ["/absolute/path/to/package"]
+}
+```
+
+1. Point the loader at the directory, not `server/index.ts`. The same package
+   exports `./gui-experimental` for compatible GUI hosts. Approve the project
+   configuration, reload the host and check Settings > Extensions > Plugins.
+2. Grant `server-rpc` to **Plannotator Remote Sidebar** in the GUI settings.
    Start Plannotator on the same machine and account as the OpenCode server.
    Both processes must see the same `~/.plannotator/sessions` directory or
    use the same `PLANNOTATOR_DATA_DIR` containing `sessions/`.
-4. Open **Plannotator** in the session panel and select **Refresh**. Check
-   the project, review ID, and content before submitting. Add feedback to
-   request changes. **Done** closes a review without sending draft notes.
+3. Open **Plannotator** in the session panel and select **Refresh**. Check
+   the project and plan text. **Request changes** requires feedback. Approval
+   notes are available only when the listener supports them.
 
-## Bridge compatibility
+## Troubleshooting
 
-The registry must contain a unique port and stable `reviewId`, plus an
-absolute `cwd` or `project` matching the active OpenCode directory. A project
-name alone is insufficient. The local `/api/plan` or `/api/diff` response
-must include the same `reviewId` and nonempty `plan`, `rawPatch`, or `diff`
-content. Decisions require HTTP 200 and `ok: true` or `success: true`.
-If your Plannotator build omits these fields, use the original review.
-Check its status before retrying any unconfirmed submission.
+- **No compatible plans:** Start a plan in the exact directory opened in
+  OpenCode. A shared folder name does not establish project identity. The
+  plugin reads `sessions/` and `sessions/opencode/` and checks the listener's
+  `projectRoot` and `serverSession`. Ambiguous records, registry files over
+  64 KiB and plan responses over 4 MiB are skipped. Use Plannotator directly.
+- **Permission denied:** Sign in to the intended server and check the plugin
+  permission. Do not turn off server authentication.
+- **Draft temporarily hidden:** Refresh and reselect the same unchanged plan.
+  Switching plans or disconnecting clears the in-memory draft.
+- **Decision not confirmed:** Check the original plan before retrying.
+  The plugin never retries a decision automatically.
 
 ## Optional browser fallback
 
@@ -55,13 +79,21 @@ not necessarily the selected review.
 
 `bun run build` checks types, runs tests, and validates the package metadata.
 Run `node scripts/verify-package.mjs --pack` to inspect the distribution.
-Automated tests do not establish compatibility with a live host.
+With Plannotator 0.29.56 on `PATH` on macOS or Linux, run
+`bun run test:plannotator` to exercise two temporary listeners without opening
+a browser. This checks the handlers, not host authentication or GUI rendering.
 
 In a disposable workspace, open two test reviews and confirm that switching
 reviews never transfers notes. Check that another project's reviews stay
-hidden. Exercise approval, change requests, feedback, and completion on
+hidden. Exercise approval and change requests with feedback on
 separate disposable reviews. Verify each result in Plannotator. Disconnect
 the server and revoke RPC permission to check that stale actions cannot be
 submitted. Test the browser fallback separately if you use it.
+
+## Uninstall
+
+Remove only this package's entry from `plugins`, revoke its permissions and
+reload OpenCode. Check that the panel is gone. Do not delete the Plannotator
+registry or any review documents.
 
 [Changelog](CHANGELOG.md) · [MIT license](LICENSE)

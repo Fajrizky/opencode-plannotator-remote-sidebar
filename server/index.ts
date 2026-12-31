@@ -46,7 +46,7 @@ const RPC_DEFINITION = {
         properties: {
           port: { type: "number" },
           reviewId: { type: "string" },
-          action: { type: "string", enum: ["approve", "deny", "feedback", "done"] },
+          action: { type: "string", enum: ["approve", "deny"] },
           feedback: { type: "string" },
         },
         required: ["port", "reviewId", "action"],
@@ -70,17 +70,17 @@ const RPC_DEFINITION = {
 export default {
   id: RPC_ID,
   async setup(ctx) {
-    const options = { directory: ctx.location.directory }
+    const directory = ctx.location.directory
     await ctx.rpc.register(RPC_DEFINITION, {
-      async listSessions(input: unknown) {
+      async listSessions(input: unknown, call) {
         if (!isObject(input) || Object.keys(input).length) return { sessions: [] }
-        return { sessions: await listLiveSessions(options) }
+        return { sessions: await listLiveSessions({ directory, signal: call?.signal }) }
       },
-      async getSession(input: unknown) {
-        return { session: await getSessionDetail(input, options) }
+      async getSession(input: unknown, call) {
+        return { session: await getSessionDetail(input, { directory, signal: call?.signal }) }
       },
-      async submitDecision(input: unknown) {
-        return submitSessionDecision(input, options)
+      async submitDecision(input: unknown, call) {
+        return submitSessionDecision(input, { directory, signal: call?.signal })
       },
     })
   },

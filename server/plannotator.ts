@@ -1,6 +1,7 @@
-import { readdirSync, readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { isAbsolute, join, resolve } from "node:path"
+import { isAbsolute, join } from "node:path"
 
 export interface PlannotatorSessionRecord {
   pid: number
@@ -17,10 +18,11 @@ export interface PlannotatorSessionDetail extends PlannotatorSessionRecord {
   markdown: string
   filePath?: string
   gate: boolean
+  approvalNotesSupported: boolean
   origin?: string
 }
 
-export type DecisionAction = "approve" | "deny" | "feedback" | "done"
+export type DecisionAction = "approve" | "deny"
 
 export interface DecisionResult {
   ok: boolean
@@ -31,9 +33,17 @@ export interface DecisionResult {
 export interface BridgeOptions {
   directory: string
   sessionsDir?: string
-  fetchImpl?: typeof fetch
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>
   timeoutMs?: number
+  signal?: AbortSignal
 }
+
+const MAX_PROBES = 6
+// Per JSON document, including metadata. Oversized plans are hidden like other
+// unverifiable sessions: their project cannot be established before parsing.
+const REGISTRY_BYTES = 64 * 1024
+const PLAN_BYTES = 4 * 1024 * 1024
+const ACK_BYTES = 64 * 1024
 
 export function getSessionsDir(env: Record<string, string | undefined> = process.env): string {
   const dataDir = env.PLANNOTATOR_DATA_DIR?.trim()
@@ -50,99 +60,156 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 function validId(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value) && !/^(?:port-)?\d+$/i.test(value)
+  return typeof value === "string" && /^pn-[a-f0-9]{64}-[a-f0-9]{64}$/.test(value)
 }
 
-function absolute(value: unknown): string | null {
-  if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0") || value.split("/").includes("..")) return null
-  return resolve(value)
-}
-
-// A project display name is not evidence of scope. Absolute claims must agree.
-function scope(rec: Record<string, unknown>): string | null {
-  const cwd = absolute(rec.cwd)
-  const project = absolute(rec.project)
-  if (rec.cwd !== undefined && !cwd) return null
-  if (rec.project !== undefined && (typeof rec.project !== "string" || (isAbsolute(rec.project) && !project))) return null
-  if (cwd && project && cwd !== project) return null
-  return cwd ?? project
-}
-
-export function parseSessionRecord(rec: unknown): PlannotatorSessionRecord | null {
-  if (!isObject(rec) || !isValidPort(rec.port) || !validId(rec.reviewId)) return null
-  const project = scope(rec)
-  if (!project) return null
-  const pid = typeof rec.pid === "number" && Number.isInteger(rec.pid) ? rec.pid : 0
-  const mode = typeof rec.mode === "string" && rec.mode.trim() ? rec.mode.trim() : "plan"
-  const startedAt = typeof rec.startedAt === "string" ? rec.startedAt.trim() : ""
-  const label = typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : `Plannotator :${rec.port}`
-  const record: PlannotatorSessionRecord = {
-    pid,
-    port: rec.port,
-    mode,
-    project,
-    startedAt,
-    label,
-    reviewId: rec.reviewId,
+function canonicalDirectory(value: unknown): string | null {
+  if (typeof value !== "string" || !isAbsolute(value)) return null
+  try {
+    const path = realpathSync.native(value)
+    return statSync(path).isDirectory() ? path : null
+  } catch {
+    return null
   }
-  if (typeof rec.target === "string" && rec.target.trim()) {
-    record.target = rec.target.trim()
-  }
-  return record
 }
 
-function readSessionRecords(options: BridgeOptions): PlannotatorSessionRecord[] {
-  const directory = absolute(options.directory)
+function digest(...values: unknown[]): string {
+  return createHash("sha256").update(JSON.stringify(values)).digest("hex")
+}
+
+type Metadata = Omit<PlannotatorSessionRecord, "reviewId">
+interface Candidate {
+  metadata: Metadata
+  hostId?: string
+  directory: string
+  key: string
+}
+
+export function parseSessionRecord(rec: unknown): Metadata | null {
+  if (!isObject(rec) || !isValidPort(rec.port) || rec.mode !== "plan" ||
+      typeof rec.pid !== "number" || !Number.isSafeInteger(rec.pid) || rec.pid <= 0 ||
+      typeof rec.project !== "string" || typeof rec.label !== "string" ||
+      typeof rec.startedAt !== "string" || !Number.isFinite(Date.parse(rec.startedAt)) ||
+      typeof rec.url !== "string" || !rec.url.trim() ||
+      (rec.reviewId !== undefined && (typeof rec.reviewId !== "string" || !rec.reviewId.trim()))) return null
+  return {
+    port: rec.port, mode: rec.mode, pid: rec.pid, project: rec.project,
+    startedAt: rec.startedAt, label: rec.label,
+    ...(typeof rec.target === "string" ? { target: rec.target } : {}),
+  }
+}
+
+function readSessionRecords(options: BridgeOptions): Candidate[] {
+  if (options.signal?.aborted) return []
+  const directory = canonicalDirectory(options.directory)
   if (!directory) return []
   const sessionsDir = options.sessionsDir ?? getSessionsDir()
-  let entries: string[]
-  try {
-    entries = readdirSync(sessionsDir)
-  } catch {
-    return []
-  }
-
-  const records: PlannotatorSessionRecord[] = []
+  const records: Candidate[] = []
   const ids = new Map<string, number>()
   const ports = new Map<number, number>()
-  for (const name of entries) {
-    if (!name.endsWith(".json")) continue
+  // One extra byte distinguishes exact fits from overflow, even if the file grows.
+  const buffer = Buffer.allocUnsafe(REGISTRY_BYTES + 1)
+  for (const nested of [false, true]) {
+    const path = nested ? join(sessionsDir, "opencode") : sessionsDir
+    let entries
     try {
-      const text = readFileSync(join(sessionsDir, name), "utf8")
-      const raw: unknown = JSON.parse(text)
+      entries = readdirSync(path, { withFileTypes: true })
+    } catch (error) {
+      if (nested && isObject(error) && error.code === "ENOENT") continue
+      return []
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue
+      const file = join(path, entry.name)
+      let raw: unknown
+      try {
+        const fd = openSync(file, "r")
+        let size = 0
+        try {
+          while (size < buffer.length) {
+            const count = readSync(fd, buffer, size, buffer.length - size, null)
+            if (!count) break
+            size += count
+          }
+        } finally {
+          closeSync(fd)
+        }
+        if (size > REGISTRY_BYTES) continue
+        raw = JSON.parse(buffer.toString("utf8", 0, size))
+      } catch {
+        continue
+      }
       if (!isObject(raw)) continue
-      if (validId(raw.reviewId)) ids.set(raw.reviewId, (ids.get(raw.reviewId) ?? 0) + 1)
+      const hostId = typeof raw.reviewId === "string" ? raw.reviewId : undefined
+      if (hostId) ids.set(hostId, (ids.get(hostId) ?? 0) + 1)
       if (isValidPort(raw.port)) ports.set(raw.port, (ports.get(raw.port) ?? 0) + 1)
-      const parsed = parseSessionRecord(raw)
-      if (parsed?.project === directory) records.push(parsed)
-    } catch {
-      // Ignore malformed or concurrently removed session files.
+      const metadata = parseSessionRecord(raw)
+      if (!metadata || entry.name !== (nested ? `${metadata.pid}-${metadata.port}.json` : `${metadata.pid}.json`)) continue
+      records.push({ metadata, hostId, directory, key: digest(directory, file, metadata, hostId, raw.url) })
     }
   }
 
-  return records.filter(r => ids.get(r.reviewId) === 1 && ports.get(r.port) === 1)
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+  return records.filter(r => (!r.hostId || ids.get(r.hostId) === 1) && ports.get(r.metadata.port) === 1)
+    .sort((a, b) => b.metadata.startedAt.localeCompare(a.metadata.startedAt))
+}
+
+async function readJson(res: Response, limit: number, signal: AbortSignal): Promise<unknown> {
+  if (!res.body) return null
+  const reader = res.body.getReader()
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener("abort", cancel, { once: true })
+  try {
+    if (signal.aborted || Number(res.headers.get("content-length")) > limit) {
+      cancel()
+      return null
+    }
+    const decoder = new TextDecoder()
+    let text = ""
+    let bytes = 0
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (signal.aborted) return null
+      if (done) return JSON.parse(text + decoder.decode())
+      bytes += value.byteLength
+      if (bytes > limit) {
+        cancel()
+        return null
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    return null
+  } finally {
+    signal.removeEventListener("abort", cancel)
+    reader.releaseLock()
+  }
 }
 
 async function fetchLocalJson(
   port: number,
   pathname: string,
   init: RequestInit | undefined,
-  fetchImpl: typeof fetch,
+  options: BridgeOptions,
   timeoutMs: number,
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const abort = () => controller.abort()
+  options.signal?.addEventListener("abort", abort, { once: true })
+  const timer = setTimeout(abort, timeoutMs)
   try {
+    if (options.signal?.aborted) return { ok: false, status: 0, data: null }
+    const fetchImpl = options.fetchImpl ?? fetch
     const res = await fetchImpl(`http://127.0.0.1:${port}${pathname}`, {
       ...init,
       redirect: "error",
       signal: controller.signal,
     })
-    if (res.redirected || !res.ok || res.status !== 200) return { ok: false, status: res.status, data: null }
+    if (res.redirected || !res.ok || res.status !== 200) {
+      void res.body?.cancel().catch(() => {})
+      return { ok: false, status: res.status, data: null }
+    }
     let data: Record<string, unknown> | null = null
     try {
-      const json: unknown = await res.json()
+      const json = await readJson(res, init?.method === "POST" ? ACK_BYTES : PLAN_BYTES, controller.signal)
       if (isObject(json) && !("error" in json) &&
           (json.ok === undefined || json.ok === true) &&
           (json.success === undefined || json.success === true)) data = json
@@ -154,56 +221,67 @@ async function fetchLocalJson(
     return { ok: false, status: 0, data: null }
   } finally {
     clearTimeout(timer)
+    options.signal?.removeEventListener("abort", abort)
   }
 }
 
-async function probeSessionPayload(
-  record: PlannotatorSessionRecord,
-  fetchImpl: typeof fetch,
-  timeoutMs: number,
-): Promise<{ markdown: string; mode: string; filePath?: string; gate: boolean; origin?: string } | null> {
-  const review = record.mode === "review"
-  const { data } = await fetchLocalJson(record.port, review ? "/api/diff" : "/api/plan", undefined, fetchImpl, timeoutMs)
-  if (!data || data.reviewId !== record.reviewId) return null
-  if (data.mode !== undefined && data.mode !== record.mode) return null
-  if (data.gate !== undefined && typeof data.gate !== "boolean") return null
-  if ((data.cwd !== undefined || absolute(data.project)) && scope(data) !== record.project) return null
-  const text = review ? data.rawPatch ?? data.diff : data.plan
-  if (typeof text !== "string" || !text.trim()) return null
+async function probe(record: Candidate, options: BridgeOptions, timeout: number) {
+  const { data } = await fetchLocalJson(record.metadata.port, "/api/plan", undefined,
+    options, options.timeoutMs ?? timeout)
+  if (!data || canonicalDirectory(data.projectRoot) !== record.directory ||
+      (data.mode !== undefined && data.mode !== "plan") ||
+      (data.reviewId !== undefined && data.reviewId !== record.hostId) ||
+      typeof data.plan !== "string" || !data.plan.trim() ||
+      typeof data.approvalNotesSupported !== "boolean" ||
+      typeof data.serverSession !== "string" || !/^[a-f0-9]{32}$/.test(data.serverSession) ||
+      (data.planRevision !== undefined && (typeof data.planRevision !== "number" ||
+        !Number.isSafeInteger(data.planRevision) || data.planRevision < 0))) return null
+  const { serverSession, planRevision, approvalNotesSupported } = data
+  const snapshot = digest(record.key, serverSession, planRevision, data.plan, approvalNotesSupported,
+    data.planPath, data.planFilePath)
+  const summary = { ...record.metadata, reviewId: `pn-${record.key}-${snapshot}` }
+  const filePath = data.planPath ?? data.planFilePath
   return {
-    markdown: review ? `\`\`\`diff\n${text}\n\`\`\`` : text,
-    mode: record.mode,
-    filePath: typeof data.filePath === "string" ? data.filePath : record.target,
-    gate: data.gate === true,
-    origin: typeof data.origin === "string" ? data.origin : undefined,
+    summary,
+    detail: {
+      ...summary, markdown: data.plan, gate: true, approvalNotesSupported,
+      filePath: typeof filePath === "string" ? filePath : record.metadata.target,
+      origin: typeof data.origin === "string" ? data.origin : undefined,
+    },
+    proof: { serverSession, planRevision },
   }
 }
 
 export async function listLiveSessions(options: BridgeOptions): Promise<PlannotatorSessionRecord[]> {
-  const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? 1500
   const candidates = readSessionRecords(options)
-  const checks = await Promise.all(
-    candidates.map(async (record) => {
-      const payload = await probeSessionPayload(record, fetchImpl, timeoutMs)
-      if (!payload) return null
-      return { ...record, mode: payload.mode }
-    }),
-  )
-  return checks.filter((item): item is PlannotatorSessionRecord => item !== null)
+  const checks: (PlannotatorSessionRecord | undefined)[] = []
+  let next = 0
+  async function worker() {
+    while (next < candidates.length && !options.signal?.aborted) {
+      const i = next++
+      checks[i] = (await probe(candidates[i], options, 1500))?.summary
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(MAX_PROBES, candidates.length) }, worker))
+  if (options.signal?.aborted) return []
+  const current = new Set(readSessionRecords(options).map(record => record.key))
+  return checks.flatMap((item, i) => item && current.has(candidates[i].key) ? [item] : [])
+}
+
+// The first digest only selects a candidate. The live snapshot must still match.
+function lookup(reviewId: string, options: BridgeOptions) {
+  return readSessionRecords(options).find(record => record.key === reviewId.split("-")[1])
 }
 
 export async function getSessionDetail(
   query: unknown,
   options: BridgeOptions,
 ): Promise<PlannotatorSessionDetail | null> {
-  const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? 2000
   if (!isObject(query) || !validId(query.reviewId) || Object.keys(query).length !== 1) return null
-  const record = readSessionRecords(options).find(r => r.reviewId === query.reviewId)
+  const record = lookup(query.reviewId, options)
   if (!record) return null
-  const payload = await probeSessionPayload(record, fetchImpl, timeoutMs)
-  return payload ? { ...record, ...payload } : null
+  const live = await probe(record, options, 2000)
+  return live?.summary.reviewId === query.reviewId && lookup(query.reviewId, options) ? live.detail : null
 }
 
 export async function submitSessionDecision(
@@ -216,7 +294,6 @@ export async function submitSessionDecision(
     return { ok: false, status: 400, message: "Invalid Plannotator decision." }
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = options.timeoutMs ?? 5000
 
   const feedback = typeof input.feedback === "string" ? input.feedback.trim() : ""
@@ -224,74 +301,46 @@ export async function submitSessionDecision(
     return { ok: false, status: 400, message: "Add feedback before requesting changes." }
   }
 
-  let pathname: string
-  let body: Record<string, unknown>
-
-  switch (input.action) {
-    case "approve":
-      pathname = "/api/approve"
-      body = feedback ? { feedback } : {}
-      break
-    case "deny":
-      pathname = "/api/deny"
-      body = { feedback }
-      break
-    case "feedback":
-      pathname = "/api/feedback"
-      body = feedback ? { feedback } : { feedback: "", nothingToSend: true }
-      break
-    case "done":
-      pathname = "/api/done"
-      body = {}
-      break
-    default:
-      return { ok: false, status: 400, message: "Invalid Plannotator action." }
+  if (input.action !== "approve" && input.action !== "deny") {
+    return { ok: false, status: 400, message: "Invalid Plannotator action." }
   }
 
-  const lookup = () => readSessionRecords(options).find(
-    rec => rec.port === input.port && rec.reviewId === input.reviewId,
-  )
-  const registered = lookup()
-  if (!registered) {
+  const registered = lookup(input.reviewId, options)
+  if (!registered || registered.metadata.port !== input.port) {
     return { ok: false, status: 404, message: "Plannotator session is no longer active." }
   }
-  const live = await probeSessionPayload(registered, fetchImpl, timeoutMs)
-  const current = lookup()
-  if (!live || !current || current.pid !== registered.pid ||
-      current.startedAt !== registered.startedAt || current.mode !== registered.mode) {
-    return { ok: false, status: 409, message: "Cannot verify the current review." }
+  const live = await probe(registered, options, timeoutMs)
+  if (!live || live.summary.reviewId !== input.reviewId || !lookup(input.reviewId, options)) {
+    return { ok: false, status: 409, message: "Cannot verify the current plan. Refresh before deciding." }
+  }
+  if (input.action === "approve" && feedback && !live.detail.approvalNotesSupported) {
+    return { ok: false, status: 400, message: "Approval notes are not supported by this plan." }
   }
 
   const res = await fetchLocalJson(
-    registered.port,
-    pathname,
+    registered.metadata.port,
+    `/api/${input.action}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...live.proof, feedback: feedback || undefined }),
     },
-    fetchImpl,
+    options,
     timeoutMs,
   )
 
-  if (res.status === 0) {
-    return { ok: false, status: 503, message: "Plannotator session could not be reached." }
+  if (res.status === 409 || res.data?.duplicate === true) {
+    return { ok: false, status: 409, message: "Plan changed or already decided. Check Plannotator." }
   }
-  if (!res.ok) {
-    return { ok: false, status: res.status >= 400 ? res.status : 502, message: "Plannotator rejected the request." }
+  if (res.status >= 400 && res.status < 500 && res.status !== 408) {
+    return { ok: false, status: res.status, message: "Plannotator rejected the request." }
   }
-  if (!res.data || (res.data.ok !== true && res.data.success !== true) ||
-      (res.data.reviewId !== undefined && res.data.reviewId !== registered.reviewId)) {
-    return { ok: false, status: 502, message: "Unconfirmed Plannotator decision." }
+  if (!res.ok || res.data?.ok !== true ||
+      (res.data.duplicate !== undefined && res.data.duplicate !== false) ||
+      (res.data.reviewId !== undefined && res.data.reviewId !== registered.hostId)) {
+    return { ok: false, status: 502, message: "Decision outcome unknown. Check Plannotator before retrying." }
   }
 
-  const label =
-    input.action === "approve"
-      ? "Review approved."
-      : input.action === "deny"
-        ? "Changes requested."
-        : input.action === "done"
-          ? "Review marked done."
-          : "Feedback sent."
+  const label = input.action === "approve" ? "Review approved." : "Changes requested."
   return { ok: true, status: res.status, message: label }
 }

@@ -1,4 +1,7 @@
 {
-  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
-  "include": ["gui/**/*.ts", "src/**/*.ts", "test/**/*.ts"]
+  "extends": "./server/tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "bun"]
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
 }
