@@ -3,6 +3,9 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "paths": {
+      "@opencode/plugin": ["../vendor/opencode-plugin/server-types/promise/index.d.ts"]
+    },
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,

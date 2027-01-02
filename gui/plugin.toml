@@ -1,8 +1,8 @@
 id = "plannotator-remote-sidebar"
 name = "Plannotator Remote Sidebar"
-version = "0.3.0-beta.1"
+version = "0.3.0-beta.2"
 contract = "1.23"
-description = "Review active Plannotator sessions directly in the OpenCode sidebar via Server RPC."
+description = "Read, approve, or request changes to Plannotator plans from the OpenCode sidebar."
 entry = "init.ts"
 capabilities = ["server-rpc"]
 

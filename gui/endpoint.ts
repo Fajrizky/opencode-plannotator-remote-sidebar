@@ -4,8 +4,25 @@ export type EndpointResult =
 
 const INVALID_MESSAGE = "Enter an HTTPS URL without credentials, query, or fragment."
 
+function ipv4(host: string): boolean {
+  const parts = host.split(".")
+  return parts.length === 4 && parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255)
+}
+
+function ipv6(host: string): boolean {
+  if (host.includes(".")) {
+    const start = host.lastIndexOf(":") + 1
+    if (!start || !ipv4(host.slice(start))) return false
+    host = host.slice(0, start) + "0:0"
+  }
+  const halves = host.split("::")
+  const groups = halves.flatMap(half => half ? half.split(":") : [])
+  return (halves.length === 1 ? groups.length === 8 : halves.length === 2 && groups.length < 8)
+    && groups.every(group => /^[0-9a-f]{1,4}$/.test(group))
+}
+
 function parseAuthority(authority: string): string | null {
-  if (!authority || authority.includes("@") || authority.includes("*")) return null
+  if (!authority || authority.endsWith(":") || authority.includes("@") || authority.includes("*")) return null
 
   let host = ""
   let portStr = ""
@@ -19,8 +36,7 @@ function parseAuthority(authority: string): string | null {
       if (!rest.startsWith(":")) return null
       portStr = rest.slice(1)
     }
-    const inner = host.slice(1, -1)
-    if (!/^[0-9a-f:.]+$/.test(inner) || !inner.includes(":")) return null
+    if (!ipv6(host.slice(1, -1))) return null
   } else {
     const colon = authority.indexOf(":")
     if (colon !== -1) {
@@ -32,6 +48,7 @@ function parseAuthority(authority: string): string | null {
     }
     if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return null
     const labels = host.split(".")
+    if (host.length > 253 || (/^(?:\d+|0x[0-9a-f]*)$/.test(labels[labels.length - 1]) && !ipv4(host))) return null
     for (const label of labels) {
       if (!label || label.length > 63) return null
       if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return null

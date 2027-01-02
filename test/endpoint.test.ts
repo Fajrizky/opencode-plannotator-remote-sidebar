@@ -2,6 +2,16 @@ import { describe, expect, test } from "bun:test"
 import { safeStoredEndpoint, validateEndpoint } from "../src/endpoint"
 
 describe("validateEndpoint", () => {
+  test("accepts canonical IP literals and rejects malformed or ambiguous authorities", () => {
+    for (const host of ["127.0.0.1", "[::1]", "[2001:db8::1234]:9443", "[::ffff:192.0.2.1]"]) {
+      expect(validateEndpoint(`https://${host}/`).ok).toBe(true)
+    }
+    for (const host of ["[:::]", "[1::2::3]", "[1:2:3]", "[1:2:3:4:5:6:7:8::]", "[::ffff:999.0.0.1]",
+      "999.999.999.999", "127.1", "0x7f000001", "0177.0.0.1", "host:", "[::1]:", "host:65536"]) {
+      expect(safeStoredEndpoint(`https://${host}/`)).toBe("")
+    }
+  })
+
   test("accepts only well-formed HTTPS URLs", () => {
     expect(validateEndpoint("https://reviews.example.com/review/1")).toEqual({
       ok: true,
