@@ -24,10 +24,11 @@ For static plans without revision support, rechecking content cannot guarantee
 atomic protection against a concurrent edit. Use the original interface for
 mutable plans when the listener cannot enforce a revision.
 
-The development dependency tree still includes `tar` 7 through the OpenCode
-SDK. The development audit blocks release. Do not force a `tar` 8 override:
-the tested version broke stream consumers. No runtime packages are declared;
-the OpenCode host and Plannotator must be assessed separately.
+Development uses pinned OpenCode declarations instead of installing the full
+plugin SDK and its archive tooling. Verify the declarations against the
+official npm archive before updating them. They are not in the plugin tarball.
+No runtime packages are declared. Audit the OpenCode host and Plannotator
+separately.
 
 ## Reporting
 

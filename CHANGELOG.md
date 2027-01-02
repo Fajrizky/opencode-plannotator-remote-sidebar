@@ -7,6 +7,10 @@
 - Keep drafts through transient RPC failures and distinguish uncertain outcomes.
 - Limit discovery to six simultaneous probes per scan and bound response sizes.
 - Typecheck tests, exercise the packed plugin and audit development dependencies.
+- Use the official OpenCode 2.7.0 declarations without installing the SDK's
+  archive tooling. The host still supplies the runtime modules.
+- Test the packed plugin against an isolated, authenticated OpenCode host and
+  real Plannotator CLI, including approval and denial with feedback.
 
 **Compatibility change:** the sidebar only submits decisions for verified
 plans. Open diff reviews, annotations and archives in Plannotator itself.

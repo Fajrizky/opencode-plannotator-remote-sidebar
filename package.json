@@ -34,18 +34,19 @@
     "typecheck": "tsc --noEmit --project gui/tsconfig.json && tsc --noEmit --project server/tsconfig.json && tsc --noEmit --project tsconfig.json",
     "smoke:package": "bash scripts/smoke-package.sh",
     "test:plannotator": "bun scripts/check-plannotator.mjs",
+    "test:opencode": "node scripts/check-opencode.mjs",
     "test": "bun test",
     "verify:package": "node scripts/verify-package.mjs",
     "build": "bun run typecheck && bun run test && bun run verify:package"
   },
-  "overrides": {
-    "glob": "15.0.20",
-    "minimatch": "11.0.31"
-  },
   "devDependencies": {
-    "@opencode/plugin": "2.7.0",
+    "@ai-sdk/provider": "3.0.19",
+    "@opencode/ai": "2.7.0",
+    "@opencode/client": "2.7.0",
+    "@opencode/schema": "2.7.0",
     "@types/bun": "1.4.4",
     "@types/node": "^22.10.0",
+    "effect": "4.1.0",
     "typescript": "5.8.3"
   }
 }

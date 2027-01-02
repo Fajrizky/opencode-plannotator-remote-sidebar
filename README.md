@@ -11,7 +11,7 @@ able to make review decisions. Read [Security](SECURITY.md) before installing.
 | Plannotator 0.29.56 `opencode-plan` | Packaged server handlers verified with disposable CLI plans, approval, rejection and feedback |
 | In-process OpenCode registry | Synthetic tests only |
 | OpenCode SDK 2.7.0, GUI contract 1.23 | Type checks and simulated panel interactions |
-| OpenCode 2.7.0 host | RPC required authentication (HTTP 401). Live panel not verified |
+| OpenCode 2.7.0 host | Authenticated RPC delivered approval and denial with feedback. Anonymous requests to `/api/info` and `listSessions` returned HTTP 401. Live GUI unverified |
 | Diff, annotation, archive and goal setup | Use the original Plannotator interface |
 
 ## Install from source
@@ -19,6 +19,10 @@ able to make review decisions. Read [Security](SECURITY.md) before installing.
 Use Bun 1.4.4 and Node.js 24 with npm. The TypeScript entry points target
 `@opencode/plugin` 2.7.0 and experimental GUI contract 1.23. Your OpenCode
 build must support both server plugins and experimental GUI plugins.
+
+The source tree includes the SDK declarations needed for type checking.
+See `vendor/opencode-plugin/README.md` in the source checkout for verification
+and update instructions.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
@@ -82,6 +86,15 @@ Run `node scripts/verify-package.mjs --pack` to inspect the distribution.
 With Plannotator 0.29.56 on `PATH` on macOS or Linux, run
 `bun run test:plannotator` to exercise two temporary listeners without opening
 a browser. This checks the handlers, not host authentication or GUI rendering.
+
+On a local POSIX machine with Node.js 24, OpenCode 2.7.0, Plannotator
+0.29.56 and `lsof` on `PATH`, optionally run `bun run test:opencode`. This packs and
+extracts the current package, launches an authenticated OpenCode server and
+real Plannotator CLI against temporary HOME/XDG/registry data, then exercises
+empty registry, plan detail, approval and denial with feedback. It uses only
+localhost and generated temporary fixtures; it does not open a browser or
+depend on CI. The temporary server and CLI are cleaned up on completion.
+This verifies host RPC/authentication but does **not** test the OpenCode GUI.
 
 In a disposable workspace, open two test reviews and confirm that switching
 reviews never transfers notes. Check that another project's reviews stay

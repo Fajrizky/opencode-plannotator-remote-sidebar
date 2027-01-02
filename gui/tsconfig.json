@@ -1,4 +1,4 @@
 {
-  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
+  "extends": "../vendor/opencode-plugin/gui-experimental/tsconfig.json",
   "include": ["*.ts"]
 }
