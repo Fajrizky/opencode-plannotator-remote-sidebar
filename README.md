@@ -3,7 +3,7 @@
 Read a Plannotator plan, approve it, or request changes from the OpenCode
 session panel. The panel uses Server RPC, not a public URL or an iframe.
 
-**Unreleased candidate for single-owner servers.** Anyone who can operate the panel may be
+**0.3.0-beta.2 · 2027-01-02 · Single-owner servers only.** Anyone who can operate the panel may be
 able to make review decisions. Read [Security](SECURITY.md) before installing.
 
 | Component | Evidence for 0.3.0-beta.2 |
@@ -11,8 +11,17 @@ able to make review decisions. Read [Security](SECURITY.md) before installing.
 | Plannotator 0.29.56 `opencode-plan` | Packaged server handlers verified with disposable CLI plans, approval, rejection and feedback |
 | In-process OpenCode registry | Synthetic tests only |
 | OpenCode SDK 2.7.0, GUI contract 1.23 | Type checks and simulated panel interactions |
-| OpenCode 2.7.0 host | Authenticated RPC delivered approval and denial with feedback. Anonymous requests to `/api/info` and `listSessions` returned HTTP 401. Live GUI unverified |
+| OpenCode 2.7.0 host | Authenticated RPC delivered approval and denial with feedback. Anonymous requests to `/api/info` and `listSessions` returned HTTP 401 |
+| OpenCode Desktop 2.7.0 on macOS arm64 | All four panel checks passed with Drive in headless mode, isolated profiles and Plannotator 0.29.56. No interactive window was tested |
 | Diff, annotation, archive and goal setup | Use the original Plannotator interface |
+
+Each of two projects showed only its own plans. Drafts did not transfer
+between reviews, and the original draft survived a refresh interrupted by
+temporary registry unavailability. The CLI received approval and denial
+with the exact notes entered. No cross-project leakage was observed.
+
+An extra direct `listSessions` RPC probe with an explicit `directory` returned
+a non-success response. The status code was not captured; the cause is unknown.
 
 ## Install from source
 
@@ -37,8 +46,7 @@ printf 'Plugin directory: %s/package\n' "$plugin_dir"
 For a disposable workspace, merge the following into its `opencode.jsonc`.
 Replace the example with the printed directory. Keep existing plugin entries.
 For a persistent installation, first move the unpacked package out of temporary
-storage. This example follows the [OpenCode 2.7.0 loader documentation](https://github.com/anomalyco/opencode/blob/v2.7.0/services/site/src/docs/content/plugins.mdx);
-it has not passed a live GUI test.
+storage. This example follows the [OpenCode 2.7.0 loader documentation](https://github.com/anomalyco/opencode/blob/v2.7.0/services/site/src/docs/content/plugins.mdx).
 
 ```json
 {
